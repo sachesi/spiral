@@ -36,13 +36,15 @@ async fn describe(file: &gio::File, heading: &str) -> (gio::Icon, String) {
     (icon, text)
 }
 
-/// Ask how to handle `dest` already existing while transferring `src`.
-/// Returns the resolution and whether to apply it to the rest of the job.
+/// Ask how to handle `dest` already existing while transferring or renaming `src`.
+/// When `many` is true, offers Skip and Apply to all; returns the resolution and whether
+/// to apply it to the rest of the job.
 pub async fn ask_conflict(
     parent: &impl IsA<gtk::Widget>,
     src: &gio::File,
     dest: &gio::File,
     is_dir: bool,
+    many: bool,
 ) -> (Resolution, bool) {
     let dest_name = name(dest);
     let dest_dir = dest.parent().map(|p| name(&p)).unwrap_or_default();
@@ -64,10 +66,12 @@ pub async fn ask_conflict(
         .label(gettext("_Cancel"))
         .use_underline(true)
         .build();
-    let skip = gtk::Button::builder()
-        .label(gettext("_Skip"))
-        .use_underline(true)
-        .build();
+    let skip = many.then(|| {
+        gtk::Button::builder()
+            .label(gettext("_Skip"))
+            .use_underline(true)
+            .build()
+    });
     let rename = gtk::Button::builder()
         .label(gettext("_Rename"))
         .use_underline(true)
@@ -90,7 +94,9 @@ pub async fn ask_conflict(
     header.pack_start(&cancel);
     header.pack_end(&replace);
     header.pack_end(&rename);
-    header.pack_end(&skip);
+    if let Some(skip) = &skip {
+        header.pack_end(skip);
+    }
 
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -177,9 +183,13 @@ pub async fn ask_conflict(
         .build();
     files.append(&expander);
     content.append(&files);
-    let apply_all =
-        gtk::CheckButton::with_label(&gettext("Apply this action to all files and folders"));
-    content.append(&apply_all);
+    let apply_all = many.then(|| {
+        let check =
+            gtk::CheckButton::with_label(&gettext("Apply this action to all files and folders"));
+        content.append(&check);
+        check
+    });
+    let apply_all_weak = apply_all.as_ref().map(|c| c.downgrade());
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
@@ -189,7 +199,7 @@ pub async fn ask_conflict(
         .content_width(500)
         .build();
 
-    // Rename replaces Replace once the user typed a different name.
+    // Rename replaces Replace once the user typed a different, valid name.
     let update = glib::clone!(
         #[weak]
         name_entry,
@@ -199,17 +209,22 @@ pub async fn ask_conflict(
         rename,
         #[weak]
         replace,
-        #[weak]
-        apply_all,
+        #[strong]
+        apply_all_weak,
         #[strong]
         dest_name,
         move || {
-            let differs = expander.is_expanded()
-                && name_entry.text().trim() != dest_name
-                && !name_entry.text().trim().is_empty();
+            let trimmed = name_entry.text().trim().to_string();
+            let valid = matches!(
+                crate::naming::validate(&trimmed, None, is_dir, None),
+                crate::naming::Verdict::Ok | crate::naming::Verdict::Warning(_)
+            );
+            let differs = expander.is_expanded() && trimmed != dest_name && valid;
             rename.set_visible(differs);
             replace.set_visible(!differs);
-            apply_all.set_sensitive(!differs);
+            if let Some(check) = apply_all_weak.as_ref().and_then(|w| w.upgrade()) {
+                check.set_sensitive(!differs);
+            }
         }
     );
     name_entry.connect_changed(glib::clone!(
@@ -245,11 +260,14 @@ pub async fn ask_conflict(
             tx,
             #[weak]
             dialog,
-            #[weak]
-            apply_all,
+            #[strong]
+            apply_all_weak,
             move |_| {
                 if let Some(tx) = tx.borrow_mut().take() {
-                    let all = apply_all.is_active() && apply_all.is_sensitive();
+                    let all = apply_all_weak
+                        .as_ref()
+                        .and_then(|w| w.upgrade())
+                        .is_some_and(|c| c.is_active() && c.is_sensitive());
                     let _ = tx.send((make(), all));
                 }
                 dialog.close();
@@ -257,7 +275,9 @@ pub async fn ask_conflict(
         ));
     };
     finish(&cancel, std::rc::Rc::new(|| Resolution::Cancel));
-    finish(&skip, std::rc::Rc::new(|| Resolution::Skip));
+    if let Some(skip) = &skip {
+        finish(skip, std::rc::Rc::new(|| Resolution::Skip));
+    }
     finish(&replace, std::rc::Rc::new(|| Resolution::Replace));
     let entry_for_rename = name_entry.clone();
     finish(

@@ -66,8 +66,11 @@ undone. "Empty Trash" is in the folder menu inside Trash and in the menu of the 
 ## Names
 
 Rename (F2) selects the part before the extension. Names may not be empty, contain `/`,
-be `.` or `..`, or already exist; a leading dot gets a warning. New documents are called
-"Untitled Document".
+or be `.` or `..`; a leading dot gets a warning. Renaming a single file onto an existing
+file warns in the popover and opens the conflict dialog to replace it or pick another
+name; renaming a folder onto an existing folder asks whether to merge it. Renaming across
+file and folder types, batch renames, and new folders or documents refuse names that
+already exist. New documents are called "Untitled Document".
 
 ## Undo
 

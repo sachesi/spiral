@@ -468,6 +468,9 @@ impl Job {
             .done_message(),
             // Every item was skipped.
             JobKind::Trash { .. } => gettext("Nothing was trashed or deleted"),
+            JobKind::Rename { ref renames } if renames.len() == 1 && out.renamed.len() == 1 => {
+                gettext("Renamed to “%s”").replace("%s", &name(&out.renamed[0].0))
+            }
             kind => kind.done_message(),
         }
     }

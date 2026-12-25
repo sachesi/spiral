@@ -156,7 +156,7 @@ impl BrowserView {
         let file = file_utils::file_of(info);
         let Some(dir) = file.parent() else { return };
         let old = info.display_name().to_string();
-        let is_folder = file_utils::is_dir(info);
+        let is_folder = file_utils::is_dir(info) && !info.is_symlink();
         let anchor = self
             .model()
             .position_of(&file)
