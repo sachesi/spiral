@@ -91,6 +91,29 @@ fn taken_message(is_folder: bool) -> String {
     }
 }
 
+/// Verdict when the target name is already taken by an entry whose kind is
+/// `existing_is_folder`. Single-item rename warns on a same-kind match so submitting
+/// opens the conflict dialog; type mismatches and creation dialogs block.
+pub(crate) fn existing_verdict(
+    is_folder: bool,
+    existing_is_folder: bool,
+    allow_replace: bool,
+) -> Verdict {
+    let msg = taken_message(existing_is_folder);
+    if allow_replace && existing_is_folder == is_folder {
+        Verdict::Warning(msg)
+    } else {
+        Verdict::Error(msg)
+    }
+}
+
+struct NameTarget {
+    parent: gio::File,
+    original: Option<String>,
+    is_folder: bool,
+    allow_replace: bool,
+}
+
 /// Wire an entry, feedback label and accept button to `validate`. Returns a closure that
 /// re-validates; the accept button is only sensitive for acceptable names.
 fn bind_validation(
@@ -98,10 +121,14 @@ fn bind_validation(
     feedback: &gtk::Label,
     revealer: &gtk::Revealer,
     accept: &gtk::Button,
-    parent: gio::File,
-    original: Option<String>,
-    is_folder: bool,
+    target: NameTarget,
 ) {
+    let NameTarget {
+        parent,
+        original,
+        is_folder,
+        allow_replace,
+    } = target;
     let entry: gtk::Editable = entry.clone().upcast();
     let dir = parent.clone();
     let max = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -143,18 +170,29 @@ fn bind_validation(
                 #[weak]
                 accept,
                 async move {
-                    let taken = candidate
+                    let existing = candidate
                         .query_info_future(
                             "standard::type",
                             gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
                             glib::Priority::DEFAULT,
                         )
                         .await
-                        .is_ok();
-                    if taken && entry.text().trim() == name {
-                        accept.set_sensitive(false);
-                        feedback.set_text(&taken_message(is_folder));
-                        revealer.set_reveal_child(true);
+                        .ok()
+                        .map(|info| info.file_type() == gio::FileType::Directory);
+                    if let Some(existing_is_folder) = existing
+                        && entry.text().trim() == name
+                    {
+                        let (block, msg) =
+                            match existing_verdict(is_folder, existing_is_folder, allow_replace) {
+                                Verdict::Ok => (false, String::new()),
+                                Verdict::Warning(m) => (false, m),
+                                Verdict::Error(m) => (true, m),
+                            };
+                        if block {
+                            accept.set_sensitive(false);
+                        }
+                        feedback.set_text(&msg);
+                        revealer.set_reveal_child(!msg.is_empty());
                     }
                 }
             ));
@@ -225,9 +263,12 @@ pub async fn rename_popover(
         &feedback,
         &revealer,
         &button,
-        dir.clone(),
-        Some(old.to_string()),
-        is_folder,
+        NameTarget {
+            parent: dir.clone(),
+            original: Some(old.to_string()),
+            is_folder,
+            allow_replace: true,
+        },
     );
 
     let (tx, rx) = oneshot::channel::<Option<String>>();
@@ -462,9 +503,12 @@ async fn name_dialog(
         &feedback,
         &revealer,
         &create,
-        dir.clone(),
-        None,
-        is_folder,
+        NameTarget {
+            parent: dir.clone(),
+            original: None,
+            is_folder,
+            allow_replace: false,
+        },
     );
 
     let (tx, rx) = oneshot::channel::<Option<String>>();
@@ -533,42 +577,4 @@ async fn name_dialog(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_longer_than_the_folder_takes_is_refused() {
-        let long = "x".repeat(256);
-        assert!(matches!(
-            validate(&long, None, false, Some(255)),
-            Verdict::Error(_)
-        ));
-        assert!(matches!(
-            validate(&long[1..], None, false, Some(255)),
-            Verdict::Ok
-        ));
-        // Counted in bytes, as the filesystem counts them.
-        let wide = "ї".repeat(128);
-        assert!(matches!(
-            validate(&wide, None, true, Some(255)),
-            Verdict::Error(_)
-        ));
-        assert!(matches!(validate(&long, None, false, None), Verdict::Ok));
-    }
-
-    #[test]
-    fn a_folder_for_several_files_is_named_after_what_they_share() {
-        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            common_name(&names(&["Trip 2024 - 01.jpg", "Trip 2024 - 02.jpg"])),
-            "Trip 2024"
-        );
-        assert_eq!(common_name(&names(&["report.pdf", "report.odt"])), "report");
-        assert_eq!(
-            common_name(&names(&["IMG_1234.jpg", "IMG_1256.jpg"])),
-            "IMG"
-        );
-        assert_eq!(common_name(&names(&["ab1.txt", "ab2.txt"])), "");
-        assert_eq!(common_name(&names(&["one", "two"])), "");
-    }
-}
+mod tests;
