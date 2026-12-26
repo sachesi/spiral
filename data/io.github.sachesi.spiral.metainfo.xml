@@ -44,6 +44,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.21.0" date="2026-12-26">
+      <description>
+        <p>Renaming a file onto an existing name warns in the rename popover without disabling Rename, and opens the conflict dialog so you can compare sizes and modification dates, replace the file, pick another name, or cancel. Renaming a folder onto an existing folder asks whether to merge it. Renaming across file and folder types, batch renames, and new file or folder dialogs still refuse names that already exist.</p>
+        <p>Location bar completion handles folder names whose case folding changes UTF-8 byte length without crashing. Concurrent or back-to-back archive operations in the same folder keep separate working directories, extraction avoids overwriting broken symlinks, and Create Archive refuses “.”, “..”, and bare extension names such as “.zip”. Content search stops mid-batch when cancelled, and marking a program executable before running it no longer blocks the window on slow mounts.</p>
+      </description>
+    </release>
     <release version="0.20.0" date="2026-10-26">
       <description>
         <p>Computer, turned on in Preferences, is a page of every disk of this computer, the drives plugged into it and the servers it reaches, each with a bar of how full it is and the room left on it, as cards or as a list. A tile opens its disk, mounting it first, and ejects it where the user may; servers connected before stay listed, with Connect to Server… beside them. The page can be where new windows open, and it is in the sidebar of file dialogs too.</p>
