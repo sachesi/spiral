@@ -110,7 +110,11 @@ impl BrowserView {
                 if !view.confirm_run(&program).await {
                     return;
                 }
-                if let Err(e) = mark_executable(program.path()) {
+                let path = program.path();
+                let marked = gio::spawn_blocking(move || mark_executable(path))
+                    .await
+                    .unwrap_or_else(|_| Err(std::io::Error::other("interrupted")));
+                if let Err(e) = marked {
                     view.show_error(&gettext("Could Not Mark as Executable"), &e.to_string());
                     return;
                 }
