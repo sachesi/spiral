@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::io::Seek;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -204,11 +205,19 @@ fn unique_name(dir: &Path, name: &str, ext: &str) -> String {
         } else {
             format!("{name} ({n}){ext}")
         };
-        if !dir.join(&candidate).exists() {
+        if dir.join(&candidate).symlink_metadata().is_err() {
             return candidate;
         }
         n += 1;
     }
+}
+
+/// A unique hidden work directory beside `dest` so concurrent or back-to-back jobs
+/// never collide or race with a previous job's background cleanup.
+fn work_dir(dest: &Path, prefix: &str) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    dest.join(format!("{prefix}{}-{seq}", std::process::id()))
 }
 
 /// Kills the child and removes the work directory if the job is dropped mid-way.
@@ -504,7 +513,7 @@ pub async fn extract(
         // file stands is how far tar is.
         let filter = (tool == Tool::Tar).then(|| tar_filter(&mime)).flatten();
 
-        let work = dest_path.join(format!("{EXTRACT_WORK}{}-{i}", std::process::id()));
+        let work = work_dir(&dest_path, EXTRACT_WORK);
         on_disk({
             let work = work.clone();
             move || std::fs::create_dir(work)
@@ -711,7 +720,8 @@ fn place(work: &Path, dest: &Path, file_name: &str) -> std::io::Result<PathBuf> 
     let target = match entries.as_slice() {
         [single] => {
             let entry_name = single.file_name().unwrap().to_string_lossy().into_owned();
-            let (base, ext) = match entry_name.rfind('.').filter(|&i| i > 0 && single.is_file()) {
+            let non_dir = single.symlink_metadata().is_ok_and(|m| !m.is_dir());
+            let (base, ext) = match entry_name.rfind('.').filter(|&i| i > 0 && non_dir) {
                 Some(i) => (&entry_name[..i], &entry_name[i..]),
                 None => (entry_name.as_str(), ""),
             };
@@ -836,7 +846,7 @@ pub async fn compress(
     job.set_bytes_total(total);
     job.start_clock();
 
-    let work = dest_path.join(format!("{COMPRESS_WORK}{}", std::process::id()));
+    let work = work_dir(&dest_path, COMPRESS_WORK);
     let final_name = on_disk({
         let (work, dest_path, file_name) = (work.clone(), dest_path.clone(), file_name.clone());
         move || {
@@ -969,50 +979,4 @@ pub async fn compress(
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::gio;
-    #[test]
-    fn archive_mimes() {
-        assert!(super::is_archive("application/zip"));
-        assert!(super::is_archive("application/x-compressed-tar"));
-        assert!(!super::is_archive("text/plain"));
-        assert!(!super::is_archive("inode/directory"));
-        for t in [
-            "application/zip",
-            "application/x-7z-compressed",
-            "application/vnd.rar",
-            "application/x-tar",
-            "application/x-compressed-tar",
-            "application/gzip",
-            "application/x-iso9660-image",
-            "application/vnd.debian.binary-package",
-            "application/x-rpm",
-            "application/vnd.ms-cab-compressed",
-            "application/x-cpio",
-            "application/x-lha",
-            "application/x-arj",
-            "application/x-xar",
-            "application/x-lzma",
-            "application/zstd",
-            "application/x-lz4-compressed-tar",
-        ] {
-            assert!(!gio::content_type_is_a("inode/directory", t), "{t}");
-        }
-        assert_eq!(super::stem("a.tar.gz"), "a");
-        assert_eq!(super::stem("b.zip"), "b");
-    }
-
-    #[test]
-    fn what_tar_says_and_is_told() {
-        assert_eq!(super::checkpoint("/usr/bin/tar: #300"), Some(300));
-        assert_eq!(super::checkpoint("tar: a #1: Cannot open"), None);
-        assert_eq!(super::in_tar(0), 512);
-        assert_eq!(super::in_tar(513), 512 + 1024);
-        assert_eq!(
-            super::tar_filter("application/x-xz-compressed-tar"),
-            Some(&["-J"][..])
-        );
-        assert_eq!(super::tar_filter("application/x-tar"), Some(&[][..]));
-        assert_eq!(super::tar_filter("application/zip"), None);
-    }
-}
+mod tests;
