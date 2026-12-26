@@ -76,34 +76,52 @@ pub fn attach(entry: &gtk::Entry) {
                 if generation.get() != this || names.is_empty() {
                     return;
                 }
-                // Longest case-insensitive common prefix of all matches, in the first match's casing.
-                let first = &names[0];
-                let mut common = first.len();
-                for n in &names[1..] {
-                    let shared = first
-                        .char_indices()
-                        .zip(n.chars())
-                        .take_while(|((_, a), b)| a.to_lowercase().eq(b.to_lowercase()))
-                        .map(|((i, a), _)| i + a.len_utf8())
-                        .last()
-                        .unwrap_or(0);
-                    common = common.min(shared);
-                }
-                let suffix = &first[prefix.len().min(common)..common];
-                let suffix = if names.len() == 1 {
-                    format!("{suffix}/")
-                } else {
-                    suffix.to_string()
-                };
-                if suffix.is_empty() {
+                let Some(suffix) = completion_suffix(&prefix, &names) else {
                     return;
-                }
+                };
                 let start = typed.chars().count() as i32;
                 set_text_quiet(&entry, &format!("{typed}{suffix}"));
                 entry.select_region(start, -1);
             }
         ));
     });
+}
+
+fn completion_suffix(prefix: &str, names: &[String]) -> Option<String> {
+    let first = names.first()?;
+    let mut common = first.len();
+    for n in &names[1..] {
+        let shared = first
+            .char_indices()
+            .zip(n.chars())
+            .take_while(|((_, a), b)| a.to_lowercase().eq(b.to_lowercase()))
+            .map(|((i, a), _)| i + a.len_utf8())
+            .last()
+            .unwrap_or(0);
+        common = common.min(shared);
+    }
+    let folded = prefix.to_lowercase();
+    let mut start = 0;
+    let mut rest = folded.as_str();
+    for (i, ch) in first.char_indices() {
+        if rest.is_empty() {
+            break;
+        }
+        let low = ch.to_lowercase().to_string();
+        let after = rest.strip_prefix(&low)?;
+        rest = after;
+        start = i + ch.len_utf8();
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    let suffix = &first[start.min(common)..common];
+    let suffix = if names.len() == 1 {
+        format!("{suffix}/")
+    } else {
+        suffix.to_string()
+    };
+    (!suffix.is_empty()).then_some(suffix)
 }
 
 /// The folder a typed location means: a URI, a path from the home folder, or a path.
@@ -322,22 +340,4 @@ impl LocationBar {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::*;
-
-    #[test]
-    fn a_typed_location_is_a_uri_a_path_from_home_or_a_path() {
-        let home = gio::File::for_path(glib::home_dir());
-        assert!(resolve("~").equal(&home));
-        assert!(resolve("~/").equal(&home));
-        assert!(resolve("~/Documents/x").equal(&home.resolve_relative_path("Documents/x")));
-        assert_eq!(
-            resolve("/etc/hosts").path().unwrap(),
-            Path::new("/etc/hosts")
-        );
-        assert_eq!(resolve("smb://nas/share").uri_scheme().unwrap(), "smb");
-        assert_eq!(resolve("file:///etc").path().unwrap(), Path::new("/etc"));
-    }
-}
+mod tests;
