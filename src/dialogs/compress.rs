@@ -71,12 +71,34 @@ pub async fn compress_dialog(
         ("create", &gettext("C_reate")),
     ]);
     dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
-    let valid = |n: &str| !n.trim().is_empty() && !n.contains('/');
+    let sync_valid = {
+        let formats = formats.clone();
+        glib::clone!(
+            #[weak]
+            dialog,
+            #[weak]
+            name,
+            #[weak]
+            format,
+            move || {
+                let ext = formats
+                    .get(format.selected() as usize)
+                    .map_or("", |f| f.extension);
+                dialog.set_response_enabled("create", valid_archive_name(&name.text(), ext));
+            }
+        )
+    };
     name.connect_changed(glib::clone!(
-        #[weak]
-        dialog,
-        move |n| dialog.set_response_enabled("create", valid(&n.text()))
+        #[strong]
+        sync_valid,
+        move |_| sync_valid()
     ));
+    format.connect_selected_notify(glib::clone!(
+        #[strong]
+        sync_valid,
+        move |_| sync_valid()
+    ));
+    sync_valid();
     name.connect_entry_activated(glib::clone!(
         #[weak]
         dialog,
@@ -105,3 +127,19 @@ pub async fn compress_dialog(
     let pass = (password.is_visible() && !pass.is_empty()).then(|| pass.to_string());
     Some((file_name, pass))
 }
+
+fn valid_archive_name(input: &str, ext: &str) -> bool {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed == "." || trimmed == ".." {
+        return false;
+    }
+    if let Some(stem) = trimmed.strip_suffix(ext)
+        && (stem.is_empty() || stem == "." || stem == "..")
+    {
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests;
