@@ -352,9 +352,9 @@ impl Glycin {
         {
             return Err(refused("size out of bounds"));
         }
-        let row = width as usize * bpp;
-        let needed = stride * (height as usize - 1) + row;
-        if stride < row || bytes.len() < needed {
+        let needed = frame_bytes_needed(width, height, stride, bpp)
+            .ok_or_else(|| refused("size out of bounds"))?;
+        if bytes.len() < needed {
             return Err(refused("fewer pixels than the frame says"));
         }
         let mut builder = gdk::MemoryTextureBuilder::new()
@@ -393,10 +393,10 @@ impl Share {
         let bytes = bytes.min(SHRINKING_MAX);
         let (taken, freed) = &SHRINKING;
         let mut taken = freed
-            .wait_while(taken.lock().unwrap(), |taken| {
+            .wait_while(taken.lock().unwrap_or_else(|e| e.into_inner()), |taken| {
                 *taken + bytes > SHRINKING_MAX
             })
-            .unwrap();
+            .unwrap_or_else(|e| e.into_inner());
         *taken += bytes;
         Self(bytes)
     }
@@ -405,9 +405,21 @@ impl Share {
 impl Drop for Share {
     fn drop(&mut self) {
         let (taken, freed) = &SHRINKING;
-        *taken.lock().unwrap() -= self.0;
+        *taken.lock().unwrap_or_else(|e| e.into_inner()) -= self.0;
         freed.notify_all();
     }
+}
+
+/// Minimum pixel buffer length for a `width × height` frame with `stride` bytes per row
+/// and `bpp` bytes per pixel; `None` if `stride` is narrower than a row or arithmetic
+/// overflows.
+fn frame_bytes_needed(width: u32, height: u32, stride: usize, bpp: usize) -> Option<usize> {
+    let row = usize::try_from(width).ok()?.checked_mul(bpp)?;
+    let rows = usize::try_from(height).ok()?.checked_sub(1)?;
+    if stride < row {
+        return None;
+    }
+    stride.checked_mul(rows)?.checked_add(row)
 }
 
 /// The GDK format a `GlyMemoryFormat` names, and the bytes one pixel takes in it.
@@ -453,7 +465,8 @@ fn wait(
         // SAFETY: `data` is the reference to the slot handed over below, given back here
         // once, as the step finishes once.
         let slot = unsafe { Arc::from_raw(data as *const Slot) };
-        *slot.lock().unwrap() = Some(Finished(unsafe { from_glib_none(result as *mut GObject) }));
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Finished(unsafe { from_glib_none(result as *mut GObject) }));
     }
     let cancellable = gio::Cancellable::new();
     let abandoned = Arc::new(AtomicBool::new(false));
@@ -479,12 +492,18 @@ fn wait(
         Some(done),
         Arc::into_raw(slot.clone()) as Ptr,
     );
-    while slot.lock().unwrap().is_none() && !abandoned.load(Ordering::SeqCst) {
+    while slot.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+        && !abandoned.load(Ordering::SeqCst)
+    {
         context.iteration(true);
     }
     timer.destroy();
     giving_up.destroy();
-    let result = slot.lock().unwrap().take().map(|finished| finished.0);
+    let result = slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .map(|finished| finished.0);
     match result {
         Some(result) if !cancellable.is_cancelled() => Ok(result),
         Some(_) => Err(Refused::Time),
@@ -524,7 +543,9 @@ fn drain(context: &glib::MainContext, slot: &Slot) {
                 }
             });
             timer.attach(Some(context));
-            while slot.lock().unwrap().is_none() && !over.load(Ordering::SeqCst) {
+            while slot.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+                && !over.load(Ordering::SeqCst)
+            {
                 context.iteration(true);
             }
             timer.destroy();
@@ -553,32 +574,4 @@ unsafe fn finish(call: impl FnOnce(*mut *mut GError) -> Ptr) -> Result<Ptr, Refu
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Where glycin works, a picture comes back whole, and one larger than allowed is
-    /// refused before it is decoded.
-    #[test]
-    fn glycin_decodes_in_its_sandbox() {
-        let Some(glycin) = get() else {
-            eprintln!("glycin is not available here; nothing to test");
-            return;
-        };
-        let png = gdk::MemoryTexture::new(
-            3,
-            2,
-            gdk::MemoryFormat::R8g8b8a8,
-            &glib::Bytes::from_owned(vec![0x80u8; 3 * 2 * 4]),
-            12,
-        )
-        .save_to_png_bytes();
-        let texture = glycin.load_bytes(&png, 100, None).unwrap();
-        assert_eq!((texture.width(), texture.height()), (3, 2));
-        assert!(matches!(
-            glycin.load_bytes(&png, 5, None),
-            Err(Refused::File(_))
-        ));
-        assert!(glycin.handles("image/png"));
-        assert!(!glycin.handles("video/webm"));
-    }
-}
+mod tests;
